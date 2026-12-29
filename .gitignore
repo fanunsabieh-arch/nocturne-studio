@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+*.tsbuildinfo
+
+# Auto-copied kuromoji dictionary slices (restored automatically via postinstall/dev/build)
+public/dict/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+.dev.vars
+
+# Wrangler / Cloudflare local state
+.wrangler/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

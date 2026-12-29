@@ -1,0 +1,148 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg-canvas: #0D0E12;
+    --bg-panel: #14161C;
+    --bg-card: #1B1E26;
+    --bg-elevated: #222631;
+    --border-subtle: #262A36;
+    --border-strong: #343A4A;
+    --text-primary: #E8EAF0;
+    --text-secondary: #9CA3B5;
+    --text-muted: #666E82;
+    --accent-amber: #E5A952;
+    --accent-indigo: #7C8CF8;
+    --accent-emerald: #4ADE80;
+    --accent-rose: #F472B6;
+  }
+
+  * {
+    box-sizing: border-box;
+    border-color: var(--border-subtle);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    overscroll-behavior: none;
+    font-family: 'Inter', 'Noto Sans SC', 'Noto Sans JP', 'Noto Sans KR', -apple-system, BlinkMacSystemFont, 'Hiragino Sans', 'Yu Gothic UI', 'Malgun Gothic', 'Microsoft YaHei', sans-serif;
+  }
+
+  button,
+  [role='button'] {
+    touch-action: manipulation;
+  }
+}
+
+.font-lyric {
+  font-family: 'Noto Sans JP', 'Noto Sans KR', 'Noto Sans SC', 'Inter', 'Hiragino Sans', 'Yu Gothic UI', 'Malgun Gothic', 'Microsoft YaHei', sans-serif;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* iOS Safe Area insets for notch / Dynamic Island / home indicator */
+.safe-top {
+  padding-top: calc(env(safe-area-inset-top, 0px) + 0.75rem);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.safe-drawer-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Custom sleek dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(110, 120, 145, 0.28);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(140, 152, 182, 0.48);
+}
+
+/* Clean custom range slider for DAW transport */
+input[type='range'].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].studio-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: #2A2F3D;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 15px;
+  width: 15px;
+  border-radius: 999px;
+  background: #E5A952;
+  border: 2px solid #0D0E12;
+  margin-top: -5.5px;
+  box-shadow: 0 0 0 1px rgba(229, 169, 82, 0.35);
+  transition: transform 0.12s ease;
+}
+
+input[type='range'].studio-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+/* Ruby typography tuning */
+ruby.lyric-ruby {
+  ruby-position: over;
+  ruby-align: center;
+  white-space: nowrap;
+}
+
+ruby.lyric-ruby rt {
+  font-size: 0.65rem;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  user-select: none;
+}
+
+@keyframes pulse-rec {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+.animate-pulse-rec {
+  animation: pulse-rec 1.2s ease-in-out infinite;
+}
