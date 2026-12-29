@@ -89,6 +89,8 @@ export interface SongProject {
   sections: LyricSection[];
   chords: ChordSlot[];
   scratchNotes: ScratchNote[];
+  /** Optimistic concurrency version tracked by Cloudflare D1 & Muse API */
+  version?: number;
   /** Marked true by external minimalist Muse API inserts until local JA/KO ruby annotation finishes */
   needs_annotation?: boolean;
   createdAt: number;

@@ -10,6 +10,7 @@ import {
   KeyRound,
   Link2,
   Loader2,
+  Lock,
   Plus,
   RefreshCw,
   RotateCw,
@@ -92,7 +93,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Muse API Token Management (plaintext kept strictly in volatile React memory)
+  // Muse API Token Management (plaintext kept strictly in volatile React memory, never persisted or logged)
   const [tokens, setTokens] = useState<ApiTokenRecord[]>([]);
   const [tokensLoading, setTokensLoading] = useState(false);
   const [tokensError, setTokensError] = useState<string | null>(null);
@@ -167,7 +168,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
     setTokensError(null);
     setCopiedToken(false);
     try {
-      const created = await createApiToken(passcode, tokenLabel.trim() || 'Muse');
+      const created = await createApiToken(passcode, tokenLabel.trim() || 'Muse', false);
       setRevealedToken(created);
       await refreshTokens();
       onToast('已生成 Muse API 令牌，请立即复制保存');
@@ -180,25 +181,15 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
 
   const handleRegenerateToken = async () => {
     const label = tokenLabel.trim() || activeTokens[0]?.label || 'Muse';
-    const matching = activeTokens.filter((t) => t.label === label);
-    const toRevoke = matching.length > 0 ? matching : activeTokens.slice(0, 1);
-
     setTokenBusy('regenerate');
     setTokensError(null);
     setCopiedToken(false);
     try {
-      // Create new token first so a network error never leaves Muse without an active token
-      const created = await createApiToken(passcode, label);
-      for (const old of toRevoke) {
-        try {
-          await revokeApiToken(passcode, old.id);
-        } catch {
-          // Continue even if already revoked
-        }
-      }
+      // Atomic server-side rotate: revokes all previous active tokens for this library and issues a fresh one
+      const created = await createApiToken(passcode, label, true);
       setRevealedToken(created);
       await refreshTokens();
-      onToast('已重新生成令牌并吊销旧令牌，请立即复制保存');
+      onToast('已重新生成令牌并自动吊销旧令牌，请立即复制保存');
     } catch (err) {
       setTokensError(err instanceof Error ? err.message : '重新生成令牌失败');
     } finally {
@@ -288,7 +279,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               <span>Local-First + 私人 D1 云同步</span>
             </div>
             <p>
-              所有编辑优先存本地（断网/飞行模式照常写词），联网后自动将歌曲、手改锁定读音、和弦、灵感碎片箱与段落哼唱录音双向同步到你的私人 Cloudflare D1 数据库。
+              所有编辑优先存本地 IndexedDB（断网照常写词），联网后自动按工程版本号双向同步到私人 Cloudflare D1，冲突时由你手动选择保留方案，绝不静默覆盖。
             </p>
           </div>
 
@@ -330,7 +321,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <span>给 iPhone / 另一台设备一键配对</span>
                 </div>
                 <p className="text-[11px] text-[#7B8396] leading-relaxed">
-                  复制下方配对链接发到 iPhone Safari 打开，会自动写入同步口令并拉取全部工程（口令仅存于 URL 锚点 `#` 后，不会经过服务器日志）。
+                  复制下方配对链接发到 iPhone Safari 打开，会自动写入同步密钥并拉取全部工程（密钥仅存于 URL 锚点 `#` 后，不会经过服务器日志）。
                 </p>
                 <button
                   type="button"
@@ -351,29 +342,119 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                 </button>
               </div>
 
-              {/* Muse API Token Management Section (Owner-Only, Parity with TriLex) */}
-              <div
-                data-testid="muse-api-section"
-                className="rounded-xl bg-[#141720] border border-[#282E40] p-3.5 space-y-3"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#E8EAF0]">
-                    <KeyRound className="w-3.5 h-3.5 text-[#A5B4FC]" />
-                    <span>Muse API 接入</span>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={tokensLoading}
-                    onClick={() => void refreshTokens()}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[#8C95A8] hover:text-[#E8EAF0] hover:bg-[#222633] disabled:opacity-50 transition-colors"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${tokensLoading ? 'animate-spin' : ''}`} />
-                    刷新
-                  </button>
+              {error && (
+                <div className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/25 border border-[#EF4444]/40 rounded-lg px-3 py-2">
+                  {error}
                 </div>
+              )}
 
+              <div className="flex items-center justify-between pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleDisconnectClick()}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-[#9CA3B5] hover:text-[#FCA5A5] hover:bg-[#262B3A] transition-colors"
+                >
+                  <Unlink className="w-3.5 h-3.5" />
+                  <span>退出同步（保留本地数据）</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={status === 'syncing'}
+                  onClick={() => void onSyncNow()}
+                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#7C8CF8] hover:bg-[#6D7EF5] text-[#0D0E12] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {status === 'syncing' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  )}
+                  <span>立即同步</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form onSubmit={(e) => void handleConnect(e)} className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-medium text-[#9CA3B5] mb-1.5">
+                  输入个人同步密钥（Sync Key）
+                </label>
+                <input
+                  autoFocus
+                  type="password"
+                  value={inputCode}
+                  onChange={(e) => setInputCode(e.target.value)}
+                  placeholder="粘贴你的私人同步密钥..."
+                  className="w-full bg-[#0D0E12] border border-[#323848] focus:border-[#7C8CF8] rounded-lg px-3 py-2 text-[16px] sm:text-xs font-mono-num text-[#F1F3F9] placeholder-[#586075] focus:outline-none"
+                />
+              </div>
+
+              {error && (
+                <div className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/25 border border-[#EF4444]/40 rounded-lg px-3 py-2">
+                  {error}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleClose}
+                  className="px-3.5 py-1.5 rounded-lg text-xs text-[#9CA3B5] hover:text-white hover:bg-[#222633]"
+                >
+                  暂不开启
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting || !inputCode.trim()}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#7C8CF8] hover:bg-[#6D7EF5] text-[#0D0E12] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {submitting ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Cloud className="w-3.5 h-3.5" />
+                  )}
+                  <span>{submitting ? '验证并同步...' : '连接云端同步'}</span>
+                </button>
+              </div>
+            </form>
+          )}
+
+          {/* Muse API Section — Always visible; locked with prompt until Cloud Sync is connected */}
+          <div
+            data-testid="muse-api-section"
+            className="rounded-xl bg-[#141720] border border-[#282E40] p-3.5 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#E8EAF0]">
+                <KeyRound className="w-3.5 h-3.5 text-[#A5B4FC]" />
+                <span>Muse API</span>
+              </div>
+              {isConnected && (
+                <button
+                  type="button"
+                  disabled={tokensLoading}
+                  onClick={() => void refreshTokens()}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[#8C95A8] hover:text-[#E8EAF0] hover:bg-[#222633] disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw className={`w-3 h-3 ${tokensLoading ? 'animate-spin' : ''}`} />
+                  刷新
+                </button>
+              )}
+            </div>
+
+            {!isConnected ? (
+              <div
+                data-testid="muse-api-locked-notice"
+                className="flex items-start gap-2 rounded-lg border border-dashed border-[#303648] bg-[#101219] px-3 py-2.5 text-[11px] leading-relaxed text-[#8C95A8]"
+              >
+                <Lock className="w-3.5 h-3.5 text-[#7C8CF8] mt-0.5 shrink-0" />
+                <span>
+                  未开启云同步：请先在上方填写同步密钥（Sync Key）并连接云同步，开启后即可生成、查看与吊销 Muse 专用令牌（独立于同步密钥，仅存 SHA-256 哈希）。
+                </span>
+              </div>
+            ) : (
+              <>
                 <p className="text-[11px] leading-relaxed text-[#7B8396]">
-                  生成个人专用令牌供 Muse 读取工程、投递灵感碎片或新建/追加歌词段落（数据库仅存 SHA-256 哈希，随时可吊销；Muse 写入的新词同步后会自动补全日韩注音且绝不覆盖锁定读音）。
+                  生成独立于同步密钥的专用令牌（请求头 <code className="text-[#C7D2FE]">x-nocturne-token</code>），仅授权访问当前曲库；服务端仅存 SHA-256 哈希，明文只展示一次，支持随时吊销与乐观锁防覆盖。
                 </p>
 
                 {/* Label + Create / Regenerate Controls */}
@@ -405,7 +486,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       type="button"
                       disabled={tokenBusy !== null}
                       onClick={() => void handleRegenerateToken()}
-                      title="生成新令牌并自动吊销旧的有效令牌"
+                      title="生成新令牌并自动吊销所有旧的有效令牌"
                       className="inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg border border-[#343A4A] bg-[#1E222E] hover:bg-[#272C3B] px-2.5 text-xs font-medium text-[#E8EAF0] transition-colors disabled:opacity-60 cursor-pointer"
                     >
                       {tokenBusy === 'regenerate' ? (
@@ -427,7 +508,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-start gap-1.5 text-[11px] font-medium text-[#F3C87D]">
                         <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" />
-                        <span>只显示这一次，不要发到公开场合（关闭或刷新页面后无法再次查看）</span>
+                        <span>只显示这一次，不会存入浏览器本地存储（关闭或刷新后无法再次查看）</span>
                       </div>
                       <button
                         type="button"
@@ -529,7 +610,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                       className="flex items-center gap-1.5 text-[11px] font-medium text-[#9CA3B5] hover:text-[#E8EAF0] transition-colors"
                     >
                       <BookOpen className="w-3.5 h-3.5 text-[#7C8CF8]" />
-                      <span>Muse API 接口说明</span>
+                      <span>Muse API 接口说明 (/api/claude/*)</span>
                       <ChevronDown
                         className={`w-3.5 h-3.5 transition-transform ${showMuseGuide ? 'rotate-180' : ''}`}
                       />
@@ -555,83 +636,9 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     </pre>
                   )}
                 </div>
-              </div>
-
-              {error && (
-                <div className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/25 border border-[#EF4444]/40 rounded-lg px-3 py-2">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={() => void handleDisconnectClick()}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs text-[#9CA3B5] hover:text-[#FCA5A5] hover:bg-[#262B3A] transition-colors"
-                >
-                  <Unlink className="w-3.5 h-3.5" />
-                  <span>退出同步（保留本地数据）</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={status === 'syncing'}
-                  onClick={() => void onSyncNow()}
-                  className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[#7C8CF8] hover:bg-[#6D7EF5] text-[#0D0E12] disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  {status === 'syncing' ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  )}
-                  <span>立即同步</span>
-                </button>
-              </div>
-            </div>
-          ) : (
-            <form onSubmit={(e) => void handleConnect(e)} className="space-y-3">
-              <div>
-                <label className="block text-[11px] font-medium text-[#9CA3B5] mb-1.5">
-                  输入个人同步口令（Passcode）
-                </label>
-                <input
-                  autoFocus
-                  type="password"
-                  value={inputCode}
-                  onChange={(e) => setInputCode(e.target.value)}
-                  placeholder="粘贴你的私人同步口令..."
-                  className="w-full bg-[#0D0E12] border border-[#323848] focus:border-[#7C8CF8] rounded-lg px-3 py-2 text-[16px] sm:text-xs font-mono-num text-[#F1F3F9] placeholder-[#586075] focus:outline-none"
-                />
-              </div>
-
-              {error && (
-                <div className="text-xs text-[#FCA5A5] bg-[#7F1D1D]/25 border border-[#EF4444]/40 rounded-lg px-3 py-2">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={handleClose}
-                  className="px-3.5 py-1.5 rounded-lg text-xs text-[#9CA3B5] hover:text-white hover:bg-[#222633]"
-                >
-                  暂不开启
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting || !inputCode.trim()}
-                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-[#7C8CF8] hover:bg-[#6D7EF5] text-[#0D0E12] disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  {submitting ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Cloud className="w-3.5 h-3.5" />
-                  )}
-                  <span>{submitting ? '验证并同步...' : '连接云端同步'}</span>
-                </button>
-              </div>
-            </form>
-          )}
+              </>
+            )}
+          </div>
         </div>
       </div>
     </div>

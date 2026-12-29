@@ -55,7 +55,7 @@ export const CopyTextModal: React.FC<CopyTextModalProps> = ({
           <div className="flex items-center gap-2">
             <Copy className="w-4 h-4 text-[#E5A952]" />
             <h2 className="text-sm font-semibold text-[#F1F3F9]">
-              复制纯文本歌词
+              复制纯文本 / Suno 歌词
             </h2>
           </div>
           <button

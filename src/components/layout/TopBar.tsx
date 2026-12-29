@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Cloud,
   CloudOff,
@@ -30,6 +31,7 @@ interface TopBarProps {
   song: SongProject;
   saveState: 'saved' | 'saving';
   syncStatus: SyncStatus;
+  conflictCount?: number;
   dictStatus: DictStatus;
   dictError: string | null;
   isAnnotating: boolean;
@@ -47,6 +49,7 @@ interface TopBarProps {
   onToggleView: (key: keyof ViewToggles) => void;
   onTriggerAutoAnnotate: () => void;
   onOpenSyncModal: () => void;
+  onOpenConflictModal?: () => void;
   onOpenCopyModal: () => void;
   onOpenDocxModal: () => void;
 }
@@ -55,6 +58,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   song,
   saveState,
   syncStatus,
+  conflictCount = 0,
   dictStatus,
   dictError,
   isAnnotating,
@@ -72,6 +76,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleView,
   onTriggerAutoAnnotate,
   onOpenSyncModal,
+  onOpenConflictModal,
   onOpenCopyModal,
   onOpenDocxModal,
 }) => {
@@ -119,6 +124,17 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Right Actions */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {conflictCount > 0 && onOpenConflictModal && (
+            <button
+              type="button"
+              onClick={onOpenConflictModal}
+              title="查看并处理本地与云端版本冲突"
+              className="flex items-center gap-1 px-2 py-1.5 rounded-md text-xs font-semibold bg-[#E5A952]/20 hover:bg-[#E5A952]/30 text-[#F3C87D] border border-[#E5A952]/45 transition-colors cursor-pointer"
+            >
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>冲突 {conflictCount}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenSyncModal}

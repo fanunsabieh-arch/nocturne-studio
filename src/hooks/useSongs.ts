@@ -8,6 +8,7 @@ import {
 } from '../db';
 import {
   clearSongTombstone,
+  markSongDirty,
   recordDeletedSongTombstone,
 } from '../lib/sync/cloudSync';
 import type { SongProject } from '../types/song';
@@ -44,6 +45,7 @@ export function useSongs(onLocalChange?: () => void) {
   const flushSave = useCallback(async (songToPersist: SongProject) => {
     setSaveState('saving');
     await db.songs.put(songToPersist);
+    await markSongDirty(songToPersist.id);
     pendingSaveRef.current = null;
     setSaveState('saved');
     onLocalChangeRef.current?.();
@@ -112,6 +114,7 @@ export function useSongs(onLocalChange?: () => void) {
       const song = createBlankSong(title || `未命名工程 ${songs.length + 1}`);
       await clearSongTombstone(song.id);
       await db.songs.put(song);
+      await markSongDirty(song.id);
       setSongs((prev) => [song, ...prev]);
       setActiveSongId(song.id);
       void setMeta('activeSongId', song.id);
@@ -126,6 +129,7 @@ export function useSongs(onLocalChange?: () => void) {
 
     for (const s of incoming) {
       await clearSongTombstone(s.id);
+      await markSongDirty(s.id);
     }
 
     if (mergeById) {
@@ -154,7 +158,7 @@ export function useSongs(onLocalChange?: () => void) {
       prev.map((s) => {
         if (s.id !== id) return s;
         const updated = { ...s, title: trimmed, updatedAt: Date.now() };
-        void db.songs.put(updated);
+        void db.songs.put(updated).then(() => markSongDirty(updated.id));
         return updated;
       }),
     );
@@ -200,7 +204,8 @@ export function useSongs(onLocalChange?: () => void) {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       if (pendingSaveRef.current) {
-        void db.songs.put(pendingSaveRef.current);
+        const pending = pendingSaveRef.current;
+        void db.songs.put(pending).then(() => markSongDirty(pending.id));
       }
     };
   }, []);

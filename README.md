@@ -19,9 +19,10 @@
   - 支持拖拽排序、转位斜杠和弦、2/4 拍时值、实时 BPM 滑块、`-6 ~ +6` 半音移调与节拍器/轻鼓循环。
 - **段落级哼唱备忘录**：基于 `MediaRecorder` 录制 5–60 秒灵感哼唱，音频 Blob 本地存于 IndexedDB，开启云同步后支持分块同步到 Cloudflare D1。
 - **多样化导出**：Word (`.docx`) 双行对齐排版（`keepNext: true` 防跨页拆散）、标准 `[Section]` 纯文本复制、单曲与全库 JSON 备份。
-- **离线 PWA + Cloudflare D1 双向云同步 + Muse API 接入**：
-  - Service Worker 离线缓存应用壳与日语词典；私人同步口令（Worker Secret `SYNC_SECRET` + `timingSafeEqual` 校验）实现电脑与手机自动同步。
-  - **Muse API 接入**：支持在云同步面板生成个人专用 API 令牌（32 字节随机数 base64url，D1 仅存 SHA-256 哈希，明文仅展示一次，支持重新生成与吊销）；Muse 可通过 `/api/muse/*` 读取工程、新建歌曲、投递灵感碎片、追加段落与更新元数据/批注，且客户端拉取后自动补全日韩注音并严格保留用户 `locked` 读音。
+- **离线 PWA + Cloudflare D1 双向云同步 + Muse API (v1.2)**：
+  - Service Worker 离线缓存应用壳与日语词典；本地数据存于 IndexedDB (`Dexie`)，开启云同步后按工程级版本号（`version`）与私人 Cloudflare D1（`nocturne-studio-db`）双向同步，冲突时弹出三选一处理窗口，绝不静默覆盖。
+  - **Muse API 接入 (`/api/claude/*`)**：在云同步设置面板签发独立于同步密钥的 32 字节 base64url 令牌（请求头 `x-nocturne-token`，服务端仅存 SHA-256 哈希与 `library_id` 曲库隔离，明文只显示一次，支持重新生成自动吊销旧令牌、单独吊销与基本限流）。
+  - 支持 `GET/POST /api/claude/projects`、`GET/PUT /api/claude/projects/:id`（带 `expectedVersion` 乐观锁，冲突返回 `409`，保留每工程最近 20 个历史快照与变更日志）及 `GET/POST /api/claude/fragments`；Muse 写入的纯文本歌词行在客户端同步后自动补全日韩注音并保留已锁定读音。
 
 ## 本地开发
 

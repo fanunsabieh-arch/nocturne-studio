@@ -4,9 +4,12 @@ import {
   getLastSyncAt,
   getStoredSyncPasscode,
   performFullCloudSync,
+  resolveConflictAdoptRemote,
+  resolveConflictDuplicateLocal,
   setStoredSyncPasscode,
   uploadSingleRecordingToCloud,
   verifyCloudPasscode,
+  type SyncConflict,
   type SyncStatus,
 } from '../lib/sync/cloudSync';
 import { completePendingMuseSongs } from '../lib/sync/museApi';
@@ -29,6 +32,7 @@ export function useCloudSync({
   const [status, setStatus] = useState<SyncStatus>('disconnected');
   const [lastSyncAt, setLastSyncAt] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
 
   const passcodeRef = useRef('');
   const inFlightRef = useRef(false);
@@ -45,8 +49,17 @@ export function useCloudSync({
   onRemoteRecsRef.current = onRemoteRecordingsChanged;
   onToastRef.current = onToast;
 
+  const hydrateMuseAnnotations = useCallback(() => {
+    void completePendingMuseSongs().then((done) => {
+      if (done.completed > 0 && done.songs.length > 0) {
+        onRemoteSongsRef.current(done.songs);
+        onToastRef.current(`已为 ${done.completed} 首云端更新工程自动补全日韩读音`);
+      }
+    });
+  }, []);
+
   const runSync = useCallback(
-    async (explicitCode?: string, silent = true): Promise<boolean> => {
+    async (explicitCode?: string, silent = true, forceSongIds?: string[]): Promise<boolean> => {
       const code = (explicitCode ?? passcodeRef.current).trim();
       if (!code) {
         setStatus('disconnected');
@@ -58,7 +71,7 @@ export function useCloudSync({
         return false;
       }
 
-      if (inFlightRef.current) {
+      if (inFlightRef.current && (!forceSongIds || forceSongIds.length === 0)) {
         queuedSyncRef.current = true;
         return true;
       }
@@ -69,7 +82,7 @@ export function useCloudSync({
       setError(null);
 
       try {
-        const result = await performFullCloudSync(code);
+        const result = await performFullCloudSync(code, { forceSongIds });
         setLastSyncAt(result.syncedAt);
         setStatus('synced');
 
@@ -79,27 +92,27 @@ export function useCloudSync({
         if (result.recordingsChanged) {
           onRemoteRecsRef.current();
         }
-        if (!silent) {
+        if (result.conflicts.length > 0) {
+          setConflicts(result.conflicts);
+          onToastRef.current(
+            `检测到 ${result.conflicts.length} 首工程存在本地与云端版本冲突，请选择保留方案`,
+          );
+        } else if (forceSongIds && forceSongIds.length > 0) {
+          setConflicts((prev) => prev.filter((c) => !forceSongIds.includes(c.songId)));
+        }
+
+        if (!silent && result.conflicts.length === 0) {
           onToastRef.current('已完成双向云同步');
         }
 
-        // Background auto-annotation for minimalist Muse-inserted JA/KO songs
-        void completePendingMuseSongs().then((done) => {
-          if (done.completed > 0 && done.songs.length > 0) {
-            onRemoteSongsRef.current(done.songs);
-            onToastRef.current(`已为 ${done.completed} 首 Muse 新工程自动补全读音标注`);
-            if (passcodeRef.current) {
-              window.setTimeout(() => {
-                void runSync(undefined, true);
-              }, 800);
-            }
-          }
-        });
+        // Background auto-annotation for plain-text or edited Muse JA/KO lines (preserves locked tokens,
+        // leaves empty annotations blank, and does not bump cloud version).
+        hydrateMuseAnnotations();
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '云同步失败';
         if (msg === 'AUTH_INVALID') {
-          setError('同步口令失效或不正确，请重新输入');
+          setError('同步密钥失效或不正确，请重新输入');
           setStatus('error');
         } else if (
           msg === 'TIMEOUT' ||
@@ -122,7 +135,45 @@ export function useCloudSync({
         }
       }
     },
-    [],
+    [hydrateMuseAnnotations],
+  );
+
+  const resolveConflict = useCallback(
+    async (songId: string, strategy: 'remote' | 'local' | 'duplicate'): Promise<void> => {
+      const target = conflicts.find((c) => c.songId === songId);
+      if (!target) return;
+
+      if (strategy === 'remote') {
+        const nextSongs = await resolveConflictAdoptRemote(target);
+        onRemoteSongsRef.current(nextSongs);
+        setConflicts((prev) => prev.filter((c) => c.songId !== songId));
+        onToastRef.current(`已采用云端最新 v${target.remoteVersion}（${target.remoteSong.title}）`);
+        hydrateMuseAnnotations();
+        return;
+      }
+
+      if (strategy === 'local') {
+        const ok = await runSync(undefined, true, [songId]);
+        if (ok) {
+          setConflicts((prev) => prev.filter((c) => c.songId !== songId));
+          onToastRef.current('已保留本地修改并推送至云端（原云端版本已存入历史）');
+        }
+        return;
+      }
+
+      // strategy === 'duplicate': preserve both!
+      const { songs: nextSongs } = await resolveConflictDuplicateLocal(target);
+      onRemoteSongsRef.current(nextSongs);
+      setConflicts((prev) => prev.filter((c) => c.songId !== songId));
+      onToastRef.current('已将本地修改另存为副本，原工程已更新为云端最新');
+      hydrateMuseAnnotations();
+      if (passcodeRef.current) {
+        window.setTimeout(() => {
+          void runSync(undefined, true);
+        }, 400);
+      }
+    },
+    [conflicts, hydrateMuseAnnotations, runSync],
   );
 
   const connect = useCallback(
@@ -131,7 +182,7 @@ export function useCloudSync({
       setError(null);
       const check = await verifyCloudPasscode(clean);
       if (!check.ok) {
-        setError(check.error || '口令验证失败');
+        setError(check.error || '同步密钥验证失败');
         return false;
       }
 
@@ -151,6 +202,7 @@ export function useCloudSync({
     await setStoredSyncPasscode('');
     passcodeRef.current = '';
     setPasscode('');
+    setConflicts([]);
     setStatus('disconnected');
     setError(null);
     onToastRef.current('已切换回纯本地模式（本地数据均已保留）');
@@ -232,7 +284,7 @@ export function useCloudSync({
       if (
         document.visibilityState === 'visible' &&
         passcodeRef.current &&
-        Date.now() - lastAttemptRef.current > 5000
+        Date.now() - lastAttemptRef.current > 2500
       ) {
         void runSync(undefined, true);
       }
@@ -267,9 +319,11 @@ export function useCloudSync({
     status,
     lastSyncAt,
     error,
+    conflicts,
     connect,
     disconnect,
     syncNow: () => runSync(undefined, false).then(() => undefined),
+    resolveConflict,
     schedulePushSync,
     syncNewRecording,
     syncDeletedRecording,

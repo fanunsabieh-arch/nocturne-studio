@@ -43,6 +43,8 @@ import { ChordStudioDock } from './components/studio/ChordStudioDock';
 import { DocxExportModal } from './components/modals/DocxExportModal';
 import { CopyTextModal } from './components/modals/CopyTextModal';
 import { CloudSyncModal } from './components/modals/CloudSyncModal';
+import { SyncConflictModal } from './components/modals/SyncConflictModal';
+import { lineNeedsAnnotation } from './lib/sync/museApi';
 
 export function App() {
   const syncTriggerRef = useRef<() => void>(() => {});
@@ -97,6 +99,7 @@ export function App() {
   const [showDocxModal, setShowDocxModal] = useState(false);
   const [showCopyModal, setShowCopyModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
+  const [conflictModalDismissed, setConflictModalDismissed] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const autoAnnotatedSongsRef = useRef<Set<string>>(new Set());
@@ -116,6 +119,12 @@ export function App() {
     onToast: showToast,
   });
   syncTriggerRef.current = cloudSync.schedulePushSync;
+
+  useEffect(() => {
+    if (cloudSync.conflicts.length > 0) {
+      setConflictModalDismissed(false);
+    }
+  }, [cloudSync.conflicts.length]);
 
   useEffect(() => {
     return subscribeJapaneseDictStatus((status, error) => {
@@ -140,18 +149,19 @@ export function App() {
     void recorder.reloadRecordings();
   };
 
-  // Auto-annotate unannotated lines on first open of a JA/KO song
+  // Auto-annotate unannotated or Muse-updated plain-text lines when opening a JA/KO song
   useEffect(() => {
     if (!activeSong) return;
     if (activeSong.language !== 'ja' && activeSong.language !== 'ko') return;
 
     const needsInitialAnnotation = activeSong.sections.some((sec) =>
-      sec.lines.some((line) => line.text.trim().length > 0 && line.tokens.length === 0),
+      sec.lines.some(lineNeedsAnnotation),
     );
     if (!needsInitialAnnotation) return;
-    if (autoAnnotatedSongsRef.current.has(activeSong.id)) return;
+    const stamp = `${activeSong.id}:${activeSong.version ?? 0}:${activeSong.updatedAt}`;
+    if (autoAnnotatedSongsRef.current.has(stamp)) return;
 
-    autoAnnotatedSongsRef.current.add(activeSong.id);
+    autoAnnotatedSongsRef.current.add(stamp);
     let cancelled = false;
     setIsAnnotating(true);
 
@@ -161,7 +171,9 @@ export function App() {
         updateActiveSong(
           (prev) => {
             if (prev.id !== annotated.id) return prev;
-            return { ...prev, sections: annotated.sections };
+            const next = { ...prev, sections: annotated.sections };
+            delete next.needs_annotation;
+            return next;
           },
           true,
           { silentSync: true, preserveUpdatedAt: true },
@@ -169,7 +181,7 @@ export function App() {
       })
       .catch((err) => {
         console.error('[auto-annotate]', err);
-        autoAnnotatedSongsRef.current.delete(activeSong.id);
+        autoAnnotatedSongsRef.current.delete(stamp);
       })
       .finally(() => {
         if (!cancelled) setIsAnnotating(false);
@@ -177,6 +189,7 @@ export function App() {
 
     return () => {
       cancelled = true;
+      setIsAnnotating(false);
     };
   }, [activeSong, updateActiveSong]);
 
@@ -562,6 +575,7 @@ export function App() {
           song={activeSong}
           saveState={saveState}
           syncStatus={cloudSync.status}
+          conflictCount={cloudSync.conflicts.length}
           dictStatus={dictStatus}
           dictError={dictError}
           isAnnotating={isAnnotating}
@@ -587,6 +601,7 @@ export function App() {
           onToggleView={handleToggleView}
           onTriggerAutoAnnotate={() => void handleAnnotateFullSong()}
           onOpenSyncModal={() => setShowSyncModal(true)}
+          onOpenConflictModal={() => setConflictModalDismissed(false)}
           onOpenCopyModal={() => setShowCopyModal(true)}
           onOpenDocxModal={() => setShowDocxModal(true)}
         />
@@ -904,6 +919,14 @@ export function App() {
           onDisconnect={cloudSync.disconnect}
           onClose={() => setShowSyncModal(false)}
           onToast={showToast}
+        />
+      )}
+
+      {cloudSync.conflicts.length > 0 && !conflictModalDismissed && (
+        <SyncConflictModal
+          conflicts={cloudSync.conflicts}
+          onResolve={cloudSync.resolveConflict}
+          onDismiss={() => setConflictModalDismissed(true)}
         />
       )}
 

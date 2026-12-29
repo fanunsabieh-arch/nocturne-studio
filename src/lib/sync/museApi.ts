@@ -1,10 +1,12 @@
 import { db } from '../../db';
-import type { SongProject } from '../../types/song';
-import { annotateFullSong } from '../linguistics/annotate';
+import type { LyricLine, SongProject } from '../../types/song';
+import { annotateLyricLine } from '../linguistics/annotate';
+import { loadJapaneseTokenizer } from '../linguistics/japanese';
 
 export interface ApiTokenRecord {
   id: string;
   label: string;
+  libraryId?: string;
   createdAt: number;
   lastUsedAt: number | null;
   revokedAt: number | null;
@@ -38,7 +40,7 @@ async function fetchWithTimeout(
 }
 
 /**
- * List personal API tokens (owner-only via SYNC_SECRET). Never returns plaintext or hashes.
+ * List personal Muse API tokens (owner-only via SYNC_SECRET). Never returns plaintext or hashes.
  */
 export async function listApiTokens(passcode: string): Promise<ApiTokenRecord[]> {
   const clean = passcode.trim();
@@ -61,11 +63,13 @@ export async function listApiTokens(passcode: string): Promise<ApiTokenRecord[]>
 
 /**
  * Generate a 32-byte random base64url Muse API token.
- * Plaintext is returned ONCE and must NEVER be persisted to localStorage / IndexedDB.
+ * Plaintext is returned ONCE and must NEVER be persisted to localStorage / IndexedDB or logged.
+ * When `revokePrevious` is true, atomically revokes all prior active tokens for this library.
  */
 export async function createApiToken(
   passcode: string,
   label = 'Muse',
+  revokePrevious = false,
 ): Promise<CreatedApiToken> {
   const clean = passcode.trim();
   if (!clean) throw new Error('请先连接云同步');
@@ -76,7 +80,10 @@ export async function createApiToken(
       Authorization: `Bearer ${clean}`,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ label: label.trim() || 'Muse' }),
+    body: JSON.stringify({
+      label: label.trim() || 'Muse',
+      revokePrevious,
+    }),
   });
   const body = (await res.json().catch(() => ({}))) as Partial<CreatedApiToken> & {
     ok?: boolean;
@@ -94,7 +101,7 @@ export async function createApiToken(
 }
 
 /**
- * Immediately revoke a personal API token by ID.
+ * Immediately revoke a personal Muse API token by ID.
  */
 export async function revokeApiToken(
   passcode: string,
@@ -118,27 +125,48 @@ export async function revokeApiToken(
   return Boolean(body.revoked);
 }
 
-// ================= Background Auto-Annotation for Muse `needs_annotation` Songs =================
+// ================= Background Auto-Annotation for Muse Plain-Text / Updated Lines =================
 
 const annotationInFlight = new Set<string>();
-const annotationAttemptedVersion = new Map<string, number>();
+const annotationAttemptedStamp = new Map<string, string>();
 
 /**
- * Scans local IndexedDB after cloud pull for songs inserted/updated by Muse with
- * `needs_annotation === true` and silently annotates JA/KO ruby tokens while
- * strictly preserving any user `locked: true` readings.
+ * True when a non-empty line is missing tokens OR its token surfaces no longer match `line.text`
+ * (e.g. Muse inserted a plain-text line or edited a line's text while preserving only locked tokens).
+ */
+export function lineNeedsAnnotation(line: LyricLine): boolean {
+  const txt = typeof line.text === 'string' ? line.text.trim() : '';
+  if (!txt) return false;
+  if (!Array.isArray(line.tokens) || line.tokens.length === 0) return true;
+  const joined = line.tokens.map((t) => t.surface).join('');
+  return joined !== line.text;
+}
+
+export function songNeedsLocalAnnotation(song: SongProject): boolean {
+  if (song.language !== 'ja' && song.language !== 'ko') return false;
+  if (song.needs_annotation === true) return true;
+  return song.sections.some((sec) => sec.lines.some(lineNeedsAnnotation));
+}
+
+/**
+ * Scans local IndexedDB after cloud pull for songs created/updated by Muse with plain-text or
+ * edited JA/KO lines. Auto-annotates ONLY the lines needing annotation while:
+ * 1. Strictly preserving any `locked: true` custom readings.
+ * 2. Never fabricating or altering empty Chinese translation annotations.
+ * 3. Preserving `version` & `updatedAt` locally so hydrating ruby does not bump cloud version
+ *    or cause spurious 409 conflicts for subsequent Muse PUTs.
  */
 export async function completePendingMuseSongs(): Promise<{
   completed: number;
   songs: SongProject[];
 }> {
   const all = await db.songs.toArray();
-  const pending = all.filter(
-    (s) =>
-      s.needs_annotation === true &&
-      !annotationInFlight.has(s.id) &&
-      annotationAttemptedVersion.get(s.id) !== s.updatedAt,
-  );
+  const pending = all.filter((s) => {
+    if (annotationInFlight.has(s.id)) return false;
+    const stamp = `${s.version ?? 0}:${s.updatedAt}:${s.needs_annotation ? 1 : 0}`;
+    if (annotationAttemptedStamp.get(s.id) === stamp) return false;
+    return s.needs_annotation === true || songNeedsLocalAnnotation(s);
+  });
 
   if (pending.length === 0) {
     return { completed: 0, songs: [] };
@@ -147,32 +175,52 @@ export async function completePendingMuseSongs(): Promise<{
   let completed = 0;
 
   for (const candidate of pending) {
+    const stamp = `${candidate.version ?? 0}:${candidate.updatedAt}:${candidate.needs_annotation ? 1 : 0}`;
     annotationInFlight.add(candidate.id);
-    annotationAttemptedVersion.set(candidate.id, candidate.updatedAt);
+    annotationAttemptedStamp.set(candidate.id, stamp);
 
     try {
-      const annotated =
-        candidate.language === 'ja' || candidate.language === 'ko'
-          ? await annotateFullSong(candidate)
-          : candidate;
+      let nextSections = candidate.sections;
+
+      if (candidate.language === 'ja' || candidate.language === 'ko') {
+        if (candidate.language === 'ja') {
+          await loadJapaneseTokenizer();
+        }
+        nextSections = await Promise.all(
+          candidate.sections.map(async (section) => ({
+            ...section,
+            lines: await Promise.all(
+              section.lines.map((line) =>
+                lineNeedsAnnotation(line)
+                  ? annotateLyricLine(line, candidate.language, candidate.rubyMode)
+                  : line,
+              ),
+            ),
+          })),
+        );
+      }
 
       // Re-read latest row right before saving so we never clobber concurrent user edits
       const latest = await db.songs.get(candidate.id);
-      if (!latest || !latest.needs_annotation || latest.updatedAt !== candidate.updatedAt) {
+      if (
+        !latest ||
+        latest.updatedAt !== candidate.updatedAt ||
+        (latest.version ?? 0) !== (candidate.version ?? 0)
+      ) {
         continue;
       }
 
       const cleaned: SongProject = {
         ...latest,
-        sections: annotated.sections,
-        updatedAt: Date.now(),
+        sections: nextSections,
       };
       delete cleaned.needs_annotation;
 
       await db.songs.put(cleaned);
       completed += 1;
     } catch {
-      // Non-fatal: keep song intact and retry on next sync/session
+      // Non-fatal: clear attempted stamp so next sync or view can retry
+      annotationAttemptedStamp.delete(candidate.id);
     } finally {
       annotationInFlight.delete(candidate.id);
     }
@@ -187,54 +235,57 @@ export async function completePendingMuseSongs(): Promise<{
 }
 
 /**
- * Generates a concise API reference snippet that can be pasted directly into Muse's prompt/tool config.
+ * Generates a concise Muse API reference snippet (canonical /api/claude/* + x-nocturne-token).
  */
 export function buildMuseGuideText(origin: string): string {
-  const base = `${origin.replace(/\/+$/, '')}/api/muse`;
+  const base = `${origin.replace(/\/+$/, '')}/api/claude`;
   return `# Nocturne Lyric Studio — Muse API 接入说明
 
 Base URL: ${base}
-Auth Header: Authorization: Bearer <你的 Muse API 令牌>
+Auth Header: x-nocturne-token: <你的 Muse API 令牌>
 
-1) 列出全部歌曲工程（含 ID、语种、BPM、调性与段落大纲）
-GET ${base}/songs
+1) 列出曲库工程（含 id、标题、语言、BPM、调性、段落数、行数、version、updated_at）
+GET ${base}/projects
 
-2) 读取单首完整工程（含歌词、锁定读音、和弦进行、灵感碎片箱）
-GET ${base}/songs/{songId}
+2) 读取单首完整工程（返回 data 与 version，含全部稳定 id）
+GET ${base}/projects/{projectId}
 
-3) 新建歌曲工程（支持极简格式；客户端打开后自动补全日韩注音）
-POST ${base}/songs
+3) 更新完整工程（乐观锁防覆盖；version 不一致返回 409；自动保留最近 20 个历史快照）
+PUT ${base}/projects/{projectId}
 Content-Type: application/json
 {
-  "title": "凌晨三点的便利店",
-  "language": "ja",
-  "bpm": 96,
-  "musicalKey": "C",
-  "chordPreset": "marunouchi",
-  "sections": [
-    {
-      "type": "Verse",
-      "label": "Verse 1",
-      "lines": [
-        { "text": "白い蛍光灯が揺れる", "chord": "Fmaj7", "annotation": "苍白的日光灯摇曳" },
-        "冷めたコーヒーを一口"
-      ]
-    }
-  ],
-  "scratchNotes": [{ "tag": "意象", "content": "自动门提示音 / 玻璃水雾" }]
+  "expectedVersion": 1,
+  "summary": "调整 Verse 1 第 2 句意象",
+  "data": { ...完整工程对象（修改后的歌词行可仅传纯文本 text，客户端同步后自动补全日韩注音且保留已锁定读音） }
 }
-(chordPreset 可选: 4536 | marunouchi | 456 | 1645 | 251 | komuro)
 
-4) 向灵感碎片箱投递素材（单条或批量 notes，自动去重）
-POST ${base}/songs/{songId}/scratch
-{ "notes": [{ "tag": "副歌备选", "content": "星屑みたいな街のノイズ" }] }
+4) 新建歌曲工程（返回新 id 与 version: 1）
+POST ${base}/projects
+Content-Type: application/json
+{
+  "summary": "新建午夜城市草稿",
+  "data": {
+    "title": "凌晨三点的便利店",
+    "language": "ja",
+    "bpm": 96,
+    "musicalKey": "C",
+    "chordPreset": "marunouchi",
+    "sections": [
+      {
+        "type": "Verse",
+        "label": "Verse 1",
+        "lines": [
+          { "text": "白い蛍光灯が揺れる", "chord": "Fmaj7", "annotation": "" },
+          "冷めたコーヒーを一口"
+        ]
+      }
+    ],
+    "scratchNotes": [{ "tag": "意象", "content": "自动门提示音 / 玻璃水雾" }]
+  }
+}
 
-5) 追加新段落，或向已有段落追加歌词行
-POST ${base}/songs/{songId}/sections
-- 新段落：{ "type": "Bridge", "label": "Bridge", "lines": ["..."] }
-- 追加到已有段落：{ "sectionId": "sec_xxx", "lines": ["..."] }
-
-6) 更新歌曲元数据 / 和弦 / 指定行批注（自动保留用户手动锁定的读音）
-PATCH ${base}/songs/{songId}
-{ "bpm": 102, "chordPreset": "4536", "lineUpdates": [{ "lineId": "line_xxx", "annotation": "新批注" }] }`;
+5) 读取与新增灵感碎片（新碎片自动出现在对应工程的灵感碎片箱）
+GET  ${base}/fragments               (可选 ?projectId=xxx)
+POST ${base}/fragments
+{ "text": "星屑みたいな街のノイズ", "tag": "副歌备选", "projectId": "可选，默认最近工程", "summary": "投递副歌意象" }`;
 }
