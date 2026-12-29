@@ -19,7 +19,9 @@
   - 支持拖拽排序、转位斜杠和弦、2/4 拍时值、实时 BPM 滑块、`-6 ~ +6` 半音移调与节拍器/轻鼓循环。
 - **段落级哼唱备忘录**：基于 `MediaRecorder` 录制 5–60 秒灵感哼唱，音频 Blob 本地存于 IndexedDB，开启云同步后支持分块同步到 Cloudflare D1。
 - **多样化导出**：Word (`.docx`) 双行对齐排版（`keepNext: true` 防跨页拆散）、标准 `[Section]` 纯文本复制、单曲与全库 JSON 备份。
-- **离线 PWA + Cloudflare D1 双向云同步**：Service Worker 离线缓存应用壳与日语词典；可选私人同步口令（Worker Secret `SYNC_SECRET` + `timingSafeEqual` 校验）实现电脑与手机自动同步。
+- **离线 PWA + Cloudflare D1 双向云同步 + Muse API 接入**：
+  - Service Worker 离线缓存应用壳与日语词典；私人同步口令（Worker Secret `SYNC_SECRET` + `timingSafeEqual` 校验）实现电脑与手机自动同步。
+  - **Muse API 接入**：支持在云同步面板生成个人专用 API 令牌（32 字节随机数 base64url，D1 仅存 SHA-256 哈希，明文仅展示一次，支持重新生成与吊销）；Muse 可通过 `/api/muse/*` 读取工程、新建歌曲、投递灵感碎片、追加段落与更新元数据/批注，且客户端拉取后自动补全日韩注音并严格保留用户 `locked` 读音。
 
 ## 本地开发
 

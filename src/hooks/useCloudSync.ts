@@ -9,6 +9,7 @@ import {
   verifyCloudPasscode,
   type SyncStatus,
 } from '../lib/sync/cloudSync';
+import { completePendingMuseSongs } from '../lib/sync/museApi';
 import type { SectionRecording, SongProject } from '../types/song';
 
 interface UseCloudSyncOptions {
@@ -81,6 +82,19 @@ export function useCloudSync({
         if (!silent) {
           onToastRef.current('已完成双向云同步');
         }
+
+        // Background auto-annotation for minimalist Muse-inserted JA/KO songs
+        void completePendingMuseSongs().then((done) => {
+          if (done.completed > 0 && done.songs.length > 0) {
+            onRemoteSongsRef.current(done.songs);
+            onToastRef.current(`已为 ${done.completed} 首 Muse 新工程自动补全读音标注`);
+            if (passcodeRef.current) {
+              window.setTimeout(() => {
+                void runSync(undefined, true);
+              }, 800);
+            }
+          }
+        });
         return true;
       } catch (err) {
         const msg = err instanceof Error ? err.message : '云同步失败';
